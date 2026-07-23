@@ -1,92 +1,162 @@
 import sqlite3
+import hashlib
+from streak import update_streak
+from notification import generate_notifications
 
-def get_db():
-    return sqlite3.connect("studyx_ai.db")
+def hash_password(password):
+    return hashlib.sha256(password.encode()).hexdigest()
 
-def get_current_user(user_id):
-    conn = get_db()
+def signup():
+    print("\n" + "="*45)
+    print("             📝 USER SIGNUP 📝              ")
+    print("="*45)
+    username = input("Enter Username: ").strip()
+    password = input("Enter Password: ").strip()
+    email = input("Enter Email: ").strip()
+    target = input("Enter Target Exam (e.g. SSC, UPSC, JEE): ").strip()
+
+    if not username or not password:
+        print("\n❌ Username and Password cannot be empty!")
+        return
+
+    hashed_pw = hash_password(password)
+
+    conn = sqlite3.connect("studyx_ai.db")
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM users WHERE id = ?", (user_id,))
-    user = cursor.fetchone()
-    conn.close()
-    return user
+
+    try:
+        cursor.execute("""
+        INSERT INTO users (username, password, email, target)
+        VALUES (?, ?, ?, ?)
+        """, (username, hashed_pw, email, target))
+
+        # Create initial progress record
+        cursor.execute("""
+        INSERT INTO progress (username, total_tests, total_questions, correct_answers, score)
+        VALUES (?, 0, 0, 0, 0)
+        """, (username,))
+
+        conn.commit()
+        print("\n✅ Registration Successful! You can now login.")
+    except sqlite3.IntegrityError:
+        print("\n❌ Username already exists! Try a different one.")
+    finally:
+        conn.close()
 
 def login():
-    print("\n====== STUDYX AI LOGIN ======")
-    email = input("Enter Email: ").strip()
+    print("\n" + "="*45)
+    print("              🔑 USER LOGIN 🔑              ")
+    print("="*45)
+    username = input("Enter Username: ").strip()
     password = input("Enter Password: ").strip()
 
-    conn = get_db()
+    hashed_pw = hash_password(password)
+
+    conn = sqlite3.connect("studyx_ai.db")
     cursor = conn.cursor()
-    
-    cursor.execute("SELECT * FROM users WHERE email = ? AND password = ?", (email, password))
+
+    cursor.execute("""
+    SELECT id, username, password, email, target
+    FROM users
+    WHERE username = ? AND password = ?
+    """, (username, hashed_pw))
+
     user = cursor.fetchone()
     conn.close()
 
     if user:
-        print(f"\n✅ Welcome {user[1]}!")
+        username = user[1]
+        print(f"\n🎉 Welcome back, {username}!")
+
+        # Automatic Streak & Notification Updates
+        update_streak(username)
+        generate_notifications(username)
+
         return user
     else:
-        print("\n❌ Invalid Email or Password!")
+        print("\n❌ Invalid Username or Password!")
         return None
 
-def signup():
-    print("\n====== STUDYX AI SIGNUP ======")
-    username = input("Enter Username: ").strip()
-    email = input("Enter Email: ").strip()
-    password = input("Enter Password: ").strip()
-    target_exam = input("Enter Target Exam (e.g. SSC CGL): ").strip()
-
-    conn = get_db()
+def get_current_user(user_id):
+    conn = sqlite3.connect("studyx_ai.db")
     cursor = conn.cursor()
 
-    try:
-        cursor.execute("INSERT INTO users (username, email, password, target_exam) VALUES (?, ?, ?, ?)",
-                       (username, email, password, target_exam))
-        conn.commit()
-        print("\n✅ Registration Successful! Ab login kar sakte hain.")
-    except sqlite3.IntegrityError:
-        print("\n❌ Email ya Username pehle se registered hai!")
-    finally:
-        conn.close()
+    cursor.execute("""
+    SELECT id, username, password, email, target
+    FROM users
+    WHERE id = ?
+    """, (user_id,))
+
+    user = cursor.fetchone()
+    conn.close()
+    return user
+
+def view_profile(current_user):
+    if not current_user:
+        print("\n❌ No user profile found.")
+        return
+
+    print("\n========== 👤 User Profile ==========")
+    print(f"User ID  : {current_user[0]}")
+    print(f"Username : {current_user[1]}")
+    print(f"Email    : {current_user[3] if current_user[3] else 'Not provided'}")
+    print(f"Target   : {current_user[4] if len(current_user) > 4 else 'General'}")
+    print("=====================================\n")
+
+def update_profile(current_user):
+    if not current_user:
+        print("\n❌ Login required to update profile.")
+        return
+
+    user_id = current_user[0]
+
+    print("\n========== ✏️ Update Profile ==========")
+    new_email = input("Enter New Email (press Enter to keep current): ").strip()
+    new_target = input("Enter New Target Exam (press Enter to keep current): ").strip()
+
+    email = new_email if new_email else current_user[3]
+    target = new_target if new_target else (current_user[4] if len(current_user) > 4 else 'General')
+
+    conn = sqlite3.connect("studyx_ai.db")
+    cursor = conn.cursor()
+
+    cursor.execute("""
+    UPDATE users
+    SET email = ?, target = ?
+    WHERE id = ?
+    """, (email, target, user_id))
+
+    conn.commit()
+    conn.close()
+
+    print("\n✅ Profile updated successfully!")
 
 def forgot_password():
-    print("\n====== FORGOT PASSWORD ======")
-    email = input("Enter your registered Email: ").strip()
-    new_pass = input("Enter NEW Password: ").strip()
+    print("\n========== 🔑 Forgot Password ==========")
+    username = input("Enter Username: ").strip()
+    email = input("Enter Registered Email: ").strip()
 
-    conn = get_db()
+    conn = sqlite3.connect("studyx_ai.db")
     cursor = conn.cursor()
-    
-    cursor.execute("UPDATE users SET password = ? WHERE email = ?", (new_pass, email))
-    conn.commit()
 
-    if cursor.rowcount > 0:
-        print("\n✅ Password updated successfully!")
+    cursor.execute("""
+    SELECT id FROM users WHERE username = ? AND email = ?
+    """, (username, email))
+
+    user = cursor.fetchone()
+
+    if user:
+        new_password = input("Enter New Password: ").strip()
+        if new_password:
+            hashed_pw = hash_password(new_password)
+            cursor.execute("""
+            UPDATE users SET password = ? WHERE id = ?
+            """, (hashed_pw, user[0]))
+            conn.commit()
+            print("\n✅ Password reset successfully! You can login now.")
+        else:
+            print("\n❌ Password cannot be empty!")
     else:
-        print("\n❌ Error: Yeh email registered nahi hai!")
-        
+        print("\n❌ Details mismatched or User not found!")
+
     conn.close()
-
-def show_dashboard(user):
-    print("\n" + "="*40)
-    print(f"📊 LEARNING DASHBOARD - {user[1].upper()}")
-    print("="*40)
-    print(f"👤 Username: {user[1]}")
-    print(f"📧 Email: {user[2]}")
-    print(f"🎯 Target Exam: {user[4] if len(user) > 4 else 'SSC CGL'}")
-    print("="*40)
-
-def view_profile(user):
-    show_dashboard(user)
-
-def update_profile(user):
-    print("\n====== UPDATE PROFILE ======")
-    new_exam = input("Enter New Target Exam: ").strip()
-    
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("UPDATE users SET target_exam = ? WHERE id = ?", (new_exam, user[0]))
-    conn.commit()
-    conn.close()
-    print("✅ Target Exam updated successfully!")
